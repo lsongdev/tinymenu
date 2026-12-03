@@ -32,17 +32,17 @@ typedef struct tm_wave_data {
     const char* text;                 // 波形标题
     tm_wave_type type;          // 波形类型
     int16_t* data;              // 环形缓冲区，由调用者提供，长度至少为屏幕宽度
+    uint8_t* gap_bits;          // Optional caller storage, (depth + 7) / 8 bytes
     uint16_t depth;             // data 的长度
     uint16_t idx_head;          // 队列头部指针/下标(最旧数据的位置)
     uint16_t idx_tail;          // 队列尾部指针/下标(最新数据的位置)
-    uint16_t idx_show_max;      // 波形队列的最大指针/下标
-    uint16_t idx_show_min;      // 波形队列的最小指针/下标
     uint16_t idx_show_head;     // 显示的波形数据的头指针(下标)
     uint16_t idx_show_tail;     // 显示的波形数据的尾指针(下标)
-    int16_t range_max;           // 波形最大值
-    int16_t range_min;           // 波形最小值
+    int32_t range_max;           // 波形最大值
+    int32_t range_min;           // 波形最小值
     tm_decimals decimals : 4;   // 小数位数
-    bool stopped : 1;         // 波形停止滚动标志
+    bool following : 1;       // Viewport tracks the newest samples
+    bool recording : 1;       // Accept incoming samples
     int16_t fixed_min, fixed_max; // 固定的纵轴范围(例如 GPIO 0~1、湿度 0~100)；相等(默认都为 0)时按数据自动缩放
 } tm_wave_data;
 // 波形页面类
@@ -70,21 +70,20 @@ void tm_wave_page_init(tm_wave_page* wp, tm_ui* ui, uint8_t wave_num, tm_wave_da
  * @param new_data 新的波形数据
  */
 void tm_wave_page_push(tm_wave_page* wp, uint8_t wave_num, int16_t new_data);
+/* Adds one missing time slot. Returns false without gap_bits or while recording is disabled. */
+bool tm_wave_page_push_gap(tm_wave_page* wp, uint8_t wave_num);
 // Shows another of the page's waves: delta waves on (wrapping), or wave index.
 bool tm_wave_page_move(tm_wave_page* wp, int16_t delta);
 void tm_wave_page_select(tm_wave_page* wp, uint8_t index);
-// A stopped wave scrolls through the samples it kept: dir < 0 towards older ones, > 0
+// A wave that is not following scrolls through the samples it kept: dir < 0 towards older ones, > 0
 // towards newer. can_scroll says whether there is anything that way; scroll moves a sample.
 bool tm_wave_page_can_scroll(tm_wave_page* wp, uint8_t wave_num, int8_t dir);
 bool tm_wave_page_scroll(tm_wave_page* wp, uint8_t wave_num, int8_t dir);
-/**
- * @brief 停止或重启波形显示
- * @param wp 波形页面控制器指针
- * @param wave_num 波形编号
- * @param stop 停止标志(true:停止, false:重启)
- * @attention 此函数只建议在回调函数中使用
- */
-void tm_wave_page_stop(tm_wave_page* wp, uint8_t wave_num, bool stop);
+/* Freeze the visible window or jump back to the newest samples. A frozen
+   window advances only when recording overwrites the oldest row it shows. */
+void tm_wave_page_set_follow(tm_wave_page* wp, uint8_t wave_num, bool follow);
+/* Enable or disable writes independently of the visible window. */
+void tm_wave_page_set_recording(tm_wave_page* wp, uint8_t wave_num, bool recording);
 
 #ifdef __cplusplus
 }

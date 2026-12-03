@@ -12,6 +12,10 @@
 
 static bool horizontal_items(const tm_chart_page* c) { return c->type != TM_CHART_HBAR; }
 
+static bool point_valid(const tm_chart_page* chart, uint8_t index) {
+    return chart->type != TM_CHART_LINE || !(chart->gap_bits[index / 8] & (1u << (index % 8)));
+}
+
 static void value_text(const tm_option* o, char* buf, size_t len) {
     if (o->decimals)
         tm_format_fixed(buf, len, o->val, o->decimals);
@@ -28,6 +32,7 @@ static void value_range(const tm_chart_page* c, int32_t* lo, int32_t* hi) {
     }
     int32_t a = 0, b = 0;
     for (uint8_t i = 0; i < c->item_num; i++) {
+        if (!point_valid(c, i)) continue;
         a = MIN(a, c->option_array[i].val);
         b = MAX(b, c->option_array[i].val);
     }
@@ -39,7 +44,7 @@ static int32_t clamp(int32_t v, int32_t lo, int32_t hi) { return v < lo ? lo : v
 
 // The value drawn while bars grow in from the base line.
 static int32_t grown(const tm_chart_page* c, int32_t v, int32_t base) {
-    return base + (int32_t)((int64_t)(v - base) * c->vars.grow.pos_cur / GROW_FULL);
+    return (int32_t)(base + ((int64_t)v - base) * c->vars.grow.pos_cur / GROW_FULL);
 }
 
 //-------- columns and lines
@@ -62,7 +67,7 @@ static int16_t plot_bottom(const tm_chart_page* c) {
 }
 static int16_t value_y(const tm_chart_page* c, int32_t v, int32_t lo, int32_t hi) {
     const int16_t top = plot_top(), bottom = plot_bottom(c);
-    return bottom - (int16_t)((int64_t)(clamp(v, lo, hi) - lo) * (bottom - top) / (hi - lo));
+    return bottom - (int16_t)(((int64_t)clamp(v, lo, hi) - lo) * (bottom - top) / ((int64_t)hi - lo));
 }
 
 static void draw_columns(tm_chart_page* c) {
@@ -76,7 +81,8 @@ static void draw_columns(tm_chart_page* c) {
     const bool labels = labels_fit(c);
     // Header: the selected item's label and value.
     const tm_option* sel = &c->option_array[c->select_item];
-    value_text(sel, buf, sizeof(buf));
+    if (point_valid(c, c->select_item)) value_text(sel, buf, sizeof(buf));
+    else memcpy(buf, "--", 3);
     const int16_t value_w = (int16_t)tm_text_width(buf, FONT);
     tm_canvas head = {.fb = &ui->fb, .start_x = 0, .start_y = 1, .w = ui->fb.w - value_w - 4, .h = FONT_H};
     tm_canvas_draw_str(&head, 1, 0, FONT, sel->text);
@@ -84,17 +90,21 @@ static void draw_columns(tm_chart_page* c) {
     tm_canvas_draw_dashed_line_h(&ui->w_all, 0, ui->fb.w - 1, HEAD_H - 1, 0x01, 2);
     tm_canvas_draw_line_h(&ui->w_all, 0, ui->fb.w - 1, base_y); // 基线
     int16_t last_x = 0, last_y = 0;
+    bool previous = false;
     for (uint8_t i = 0; i < c->item_num; i++) {
         const int16_t x = x0 + i * slot;
         const int16_t y = value_y(c, grown(c, c->option_array[i].val, base), lo, hi);
         if (c->type == TM_CHART_LINE) {
             const int16_t cx = x + slot / 2;
-            if (i > 0)
-                tm_canvas_draw_line(&ui->w_all, last_x, last_y, cx, y);
-            if (slot >= 6)
-                tm_canvas_draw_rbox(&ui->w_all, cx - 1, y - 1, 3, 3, 0);
-            last_x = cx;
-            last_y = y;
+            bool valid = point_valid(c, i);
+            if (valid) {
+                if (previous) tm_canvas_draw_line(&ui->w_all, last_x, last_y, cx, y);
+                if (slot >= 6) tm_canvas_draw_rbox(&ui->w_all, cx - 1, y - 1, 3, 3, 0);
+                else tm_canvas_draw_point(&ui->w_all, cx, y);
+                last_x = cx;
+                last_y = y;
+            }
+            previous = valid;
         } else if (x + slot > 0 && x < ui->fb.w) {
             const int16_t y0 = MIN(y, base_y), y1 = MAX(y, base_y);
             tm_canvas_draw_rbox(&ui->w_all, x + gap / 2, y0, slot - gap, y1 - y0 + 1, 0);
@@ -130,7 +140,7 @@ static void draw_rows(tm_chart_page* c) {
     label_w = MIN(label_w, ui->fb.w / 3);
     const int16_t right = rows_right(c), bar_x0 = 2 + label_w + 3, bar_x1 = right - value_w - 4;
     const int16_t span = MAX(bar_x1 - bar_x0, 1);
-    const int16_t base_x = bar_x0 + (int16_t)((int64_t)(base - lo) * span / (hi - lo));
+    const int16_t base_x = bar_x0 + (int16_t)(((int64_t)base - lo) * span / ((int64_t)hi - lo));
     for (uint8_t i = 0; i < c->item_num; i++) {
         const int16_t y = i * ROW_H - c->vars.scroll.pos_cur;
         if (y + ROW_H <= 0 || y >= ui->fb.h)
@@ -138,7 +148,7 @@ static void draw_rows(tm_chart_page* c) {
         const tm_option* o = &c->option_array[i];
         tm_canvas label = {.fb = &ui->fb, .start_x = 2, .start_y = y + 2, .w = label_w, .h = FONT_H};
         tm_canvas_draw_str(&label, 0, 0, FONT, o->text);
-        const int16_t vx = bar_x0 + (int16_t)((int64_t)(clamp(grown(c, o->val, base), lo, hi) - lo) * span / (hi - lo));
+        const int16_t vx = bar_x0 + (int16_t)(((int64_t)clamp(grown(c, o->val, base), lo, hi) - lo) * span / ((int64_t)hi - lo));
         tm_canvas_draw_rbox(&ui->w_all, MIN(vx, base_x), y + 3, MAX(ABS(vx - base_x), 1), ROW_H - 6, 0);
         value_text(o, buf, sizeof(buf));
         tm_canvas_draw_str(&ui->w_all, right - 1 - (int16_t)tm_text_width(buf, FONT), y + 2, FONT, buf);
@@ -172,6 +182,7 @@ static void draw(tm_chart_page* c) {
     tm_ui* ui = c->page.ui;
     tm_animation(&c->vars.scroll, tm_ui_anim_ms(ui, TM_ANI_LIST), ui->time, &ui->anim_is_finish);
     tm_animation(&c->vars.grow, tm_ui_anim_ms(ui, TM_ANI_LIST) * 2, ui->time, &ui->anim_is_finish);
+    if (!c->item_num) return;
     if (horizontal_items(c))
         draw_columns(c);
     else
@@ -240,6 +251,7 @@ static bool react(tm_page_addr addr) {
 static void indicator(tm_page_addr addr) {
     tm_chart_page* c = addr;
     tm_ui* ui = c->page.ui;
+    if (!c->item_num) return;
     if (c->type == TM_CHART_BAR) {
         // 选中的那根柱子外扩 1 像素：只框数据本身，反色时柱子变成空心，高度不变(框整列的话，
         // 反色会把柱子上方的空白变成一大块白色，看起来像数据)
@@ -285,6 +297,7 @@ void tm_chart_page_init(tm_chart_page* c, tm_ui* ui, uint8_t item_num, tm_option
     c->select_item = 0;
     c->icon_w = c->icon_h = 0;
     c->type = type;
+    memset(c->gap_bits, 0, sizeof(c->gap_bits));
     c->min = c->max = 0;
     memset(&c->vars, 0, sizeof(c->vars));
     c->vars.grow.pos_cur = c->vars.grow.pos_tgt = GROW_FULL;
@@ -298,4 +311,13 @@ void tm_chart_page_init(tm_chart_page* c, tm_ui* ui, uint8_t item_num, tm_option
 void tm_chart_page_refresh(tm_chart_page* c) {
     follow_selection(c);
     c->page.ui->is_motionless = false;
+}
+
+
+void tm_chart_page_set_point_valid(tm_chart_page* c, uint8_t index, bool valid) {
+    if (index >= c->item_num) return;
+    uint8_t mask = 1u << (index % 8);
+    if (valid) c->gap_bits[index / 8] &= (uint8_t)~mask;
+    else c->gap_bits[index / 8] |= mask;
+    tm_chart_page_refresh(c);
 }

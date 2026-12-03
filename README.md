@@ -86,6 +86,11 @@ kind's default (`- = % > @ #`). In a `TM_LIST_RADIO` list, clicking a row
 checks its box and clears the others. Value, digit, confirm and list popups can
 read their value from the option they were opened on and write it back.
 
+After rendering, `tm_list_page_visible_range()` returns the row indexes
+`[first, end)` intersecting the current list viewport, including partially
+visible rows. The range tracks the current scroll frame. A list that is
+entering, leaving or covered by another page returns an empty range.
+
 ### Keys: one axis or a d-pad
 
 Send `TM_MSG_PREV`/`TM_MSG_NEXT` from two or three buttons and from encoders
@@ -167,6 +172,9 @@ Network → SSID row opens it.
 `tm_digit_popup` edits individual decimal digits and the sign; `tm_value_popup`
 adjusts the whole number by a fixed step. The former `tm_spin_popup` API and
 `DEFAULT_SPIN_WIN_*` settings are now `tm_digit_popup` and `DEFAULT_DIGIT_WIN_*`.
+The digit count follows the range and decimal precision. A sign is editable
+when the range allows both positive and negative values. On narrow displays
+the digits scroll horizontally to keep the selected position visible.
 Digit selection uses `selected_digit`, `move_digit()`, `change_digit()` and
 `toggle_editing()` (with the `tm_digit_popup_` prefix).
 
@@ -345,14 +353,24 @@ with `tm_wave_page_push` and it scrolls by, one pixel per sample, drawn
 as a line (`TM_WAVE_SOLID`), dashes, a filled area or steps (`TM_WAVE_STEP`,
 for a digital input). The axis follows the values on screen, or stays fixed
 with `fixed_min`/`fixed_max` (0..1 for a GPIO, 0..100 for a percentage). A
-page holds several waves and shows one (`tm_wave_page_move`/`_select`); a
-click stops it (`tm_wave_page_stop`) and left/right then scroll back through
-what it kept (`tm_wave_page_scroll`).
+page holds several waves and shows one (`tm_wave_page_move`/`_select`).
+
+Supply `gap_bits` with `(depth + 7) / 8` bytes to use `tm_wave_page_push_gap`.
+Each gap consumes one time slot, breaks the trace and is excluded from
+autoscaling. The displayed value is `--` when the last visible slot is missing.
+
+Click toggles viewport following (`tm_wave_page_set_follow`). Left/right
+scroll through the retained samples when following is off. Recording continues
+and moves a frozen window forward only as its oldest visible samples are
+overwritten. Use `tm_wave_page_set_recording` to pause or resume writes
+independently. Both settings are enabled by default.
 
 `tm_chart_page` shows a set of values: each item is an option, its `text` the
 label and its `val` the value (with its `decimals`). It is a menu like the
 others: the selection moves along it in the style's highlight, and a click can
-open a value popup that edits the selected item.
+open a value popup that edits the selected item. For `TM_CHART_LINE`, use
+`tm_chart_page_set_point_valid` to leave a point's X position empty and break
+the line there. Missing points are excluded from the automatic value range.
 
 ```c
 static tm_option week[] = {{.text = "Mon", .val = 32}, {.text = "Tue", .val = 45}, ...};

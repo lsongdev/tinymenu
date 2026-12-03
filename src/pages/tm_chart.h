@@ -26,6 +26,7 @@ typedef struct tm_chart_page {
     uint8_t select_item;
     uint8_t icon_w, icon_h; /* unused: charts draw no icons */
     tm_chart_type type;
+    uint8_t gap_bits[32]; /* one bit per option for TM_CHART_LINE */
     int32_t min, max; /* the value axis; both 0 (the default): from the values, including 0 */
     struct {
         tm_anim scroll; /* pixels scrolled along the items */
@@ -37,6 +38,8 @@ void tm_chart_page_init(tm_chart_page* chart, tm_ui* ui, uint8_t item_num, tm_op
                         tm_chart_type type, tm_page_cb cb);
 /* Redraws after the application changed values (or type, min, max). */
 void tm_chart_page_refresh(tm_chart_page* chart);
+/* Keep a line point's X position and omit its value when valid is false. */
+void tm_chart_page_set_point_valid(tm_chart_page* chart, uint8_t index, bool valid);
 /* Moves the selection by delta items (wrapping with loop_param[TM_LOOP_LIST]); false if
  * it did not move. */
 bool tm_chart_page_move(tm_chart_page* chart, int16_t delta);

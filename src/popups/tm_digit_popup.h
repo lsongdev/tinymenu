@@ -23,7 +23,8 @@ typedef struct {
     int32_t val;              // 弹窗数值
     int32_t min;              // 弹窗最小值
     int32_t max;              // 弹窗最大值
-    uint8_t selected_digit : 4;      // 选中位0-7
+    uint8_t selected_digit : 4; // From units to highest digit, then sign if editable
+    uint8_t digits;             // Number of numeric positions derived from the range
     tm_decimals dec_num : 3;   // 定点数的类型
     uint8_t editing : 1;     // digit弹窗是否有选中
     bool auto_get_bg_opt : 1; // 弹窗页面是否自动获得lastPage中的select_opt

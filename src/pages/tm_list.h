@@ -56,6 +56,16 @@ void tm_list_page_init(tm_list_page* lp, tm_ui* ui, uint8_t item_num, tm_option*
 bool tm_list_page_move(tm_list_page* lp, int16_t delta);
 // Selects row index, scrolling to it.
 void tm_list_page_select(tm_list_page* lp, uint8_t index);
+
+typedef struct {
+    uint8_t first, end;
+} tm_list_range;
+
+/* Half-open range of rows intersecting the list's viewport. Includes partial
+ * rows and follows the current scroll frame. Returns an empty range while
+ * entering, leaving, or when the list is not the current page. */
+tm_list_range tm_list_page_visible_range(const tm_list_page* lp);
+
 /**
  * @brief 设置图标大小，在文字列表和图标列表之间切换
  * @param icon_w,icon_h 选项图标(option.icon)的大小；0 为文字列表，行首显示标记。

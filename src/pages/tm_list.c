@@ -208,6 +208,22 @@ static int32_t eased_left(int32_t dist, int32_t t, int32_t duration) {
     return left - left * MAX(t, 0) / duration;
 }
 
+static tm_list_range list_viewport(const tm_list_page* list, int32_t top) {
+    int32_t height = list->page.ui->fb.h;
+    int32_t row_height = list->line_h;
+    if (!row_height || height <= 0 || top >= height) return (tm_list_range){0};
+    int32_t first = MAX(0, -top) / row_height;
+    int32_t end = (height - top + row_height - 1) / row_height;
+    return (tm_list_range){.first = MIN(first, list->item_num), .end = MIN(end, list->item_num)};
+}
+
+tm_list_range tm_list_page_visible_range(const tm_list_page* list) {
+    const tm_ui* ui = list->page.ui;
+    if (ui->state != TM_STATE_PROC || tm_ui_current_page(ui) != &list->page)
+        return (tm_list_range){0};
+    return list_viewport(list, list->vars.optInt.pos_cur);
+}
+
 // TM_TRANSITION_CASCADE: the rows on screen slide in one after another, top to bottom,
 // from the right going deeper and from the left coming back, eased like every other
 // animation. Ends in the same state as the unfold.
@@ -222,10 +238,9 @@ static bool list_cascade_in(tm_list_page* self) {
     int32_t rank = 0;
     self->vars.cascade_ms = (uint16_t)MIN((uint32_t)self->vars.cascade_ms + ui->time, 60000u);
     self->vars.cascade_sel_x = 0;
-    for (uint8_t i = 0; i < self->item_num; i++) {
-        const int16_t y = top + line_h * i;
-        if (y <= -line_h || y >= ui->fb.h)
-            continue; // 只有屏幕上的行参与
+    tm_list_range rows = list_viewport(self, top);
+    for (unsigned i = rows.first; i < rows.end; ++i) {
+        const int16_t y = top + (int32_t)line_h * i;
         const int32_t t = (int32_t)self->vars.cascade_ms - lag * rank++;
         int16_t x = 0;
         if (dur > 0) {
@@ -280,14 +295,21 @@ bool tm_list_page_in(tm_page_addr page_addr) {
 void tm_list_page_show(tm_page_addr page_addr) {
     tm_list_page* self = (tm_list_page*)page_addr;
     tm_ui* ui = self->page.ui;
-    int16_t item_y = 0; // 用于临时存放列表每一项的y坐标
     const uint8_t list_line_h = self->line_h; // 因为行高是用宏计算的，这里用变量保存不用每次都计算
     // 计算动画过渡值
     tm_animation(&self->vars.optInt, tm_ui_anim_ms(ui, TM_ANI_LIST), ui->time,
                      &(ui->anim_is_finish)); // 文字y坐标
-    for (uint8_t i = 0; i < (self->item_num); i++) {
-        item_y = list_line_h * i + (self->vars.optInt.pos_cur);
-        tm_list_draw_text_check_box(self, item_y, &(self->option_array[i]), self->select_item);
+    int32_t top = self->vars.optInt.pos_cur;
+    tm_list_range rows = list_viewport(self, top);
+    for (unsigned i = rows.first; i < rows.end; ++i) {
+        int16_t y = top + (int32_t)i * list_line_h;
+        tm_list_draw_text_check_box(self, y, &self->option_array[i], self->select_item);
+    }
+    /* A scroll can leave the selected row offscreen while its highlight moves. */
+    unsigned selected = self->select_item;
+    if (selected < self->item_num && (selected < rows.first || selected >= rows.end)) {
+        int16_t y = top + (int32_t)selected * list_line_h;
+        tm_list_draw_text_check_box(self, y, &self->option_array[selected], self->select_item);
     }
     ui->slide_is_finish =
         !(self->vars.opt_text_ss.slide_enable) &&

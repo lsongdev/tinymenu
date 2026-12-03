@@ -36,15 +36,47 @@
 #define DIGIT_WIN_NUM_Y_OFS                                                                         \
     (DIGIT_WIN_MMVAL_Y_OFS + GET_FNOT_H(DIGIT_WIN_NUM_FONT) +                                        \
      DEFAULT_DIGIT_WIN_V_S) // 最大最小值y坐标相对边框的偏移
-#define DIGIT_WIN_MACRO_ASSERT(ui)                                                                      \
-    (DIGIT_WIN_H > (ui)->fb.h ||                                                            \
-     (9 * GET_FNOT_W(DIGIT_WIN_NUM_FONT) + 6 * (DIGIT_WIN_NUM_S) > DIGIT_WIN_W(ui)))
+static int digit_pitch(void) {
+    return GET_FNOT_W(DIGIT_WIN_NUM_FONT) + DIGIT_WIN_NUM_S;
+}
 
-//-------微调弹窗的相关方法和函数
+static unsigned digit_last_position(const tm_digit_popup* popup) {
+    return popup->min < 0 && popup->max > 0 ? popup->digits : popup->digits - 1;
+}
+
+static int digit_character(const tm_digit_popup* popup) {
+    if (popup->selected_digit == popup->digits) return 0;
+    return popup->digits - 1 - popup->selected_digit + (popup->min < 0) +
+           (popup->selected_digit < popup->dec_num);
+}
+
+static void digit_refresh_layout(tm_digit_popup* popup) {
+    int64_t magnitude = MAX(-(int64_t)popup->min, (int64_t)popup->max);
+    unsigned digits = 1;
+    for (; magnitude >= 10; magnitude /= 10) ++digits;
+    popup->digits = MAX(digits, (unsigned)popup->dec_num + 1);
+    popup->selected_digit = MIN(popup->selected_digit, digit_last_position(popup));
+    unsigned characters = popup->digits + (popup->min < 0) + (popup->dec_num != TM_DECIMALS_0);
+    popup->vars.num_w_temp = characters * digit_pitch() - DIGIT_WIN_NUM_S;
+}
+
+static int digit_origin(const tm_digit_popup* popup) {
+    tm_ui* ui = popup->page.ui;
+    int width = popup->vars.num_w_temp;
+    int x = (ui->fb.w - width) / 2;
+    int left = DIGIT_WIN_X(ui) + DIGIT_WIN_FONT_MARGIN;
+    int right = DIGIT_WIN_X(ui) + DIGIT_WIN_W(ui) - DIGIT_WIN_FONT_MARGIN;
+    if (width <= right - left) return x;
+
+    int selected = digit_character(popup) * digit_pitch();
+    x = MAX(x, left - selected);
+    x = MIN(x, right - GET_FNOT_W(DIGIT_WIN_NUM_FONT) - selected);
+    return MAX(right - width, MIN(x, left));
+}
+
 static void digit_popup_draw(tm_digit_popup* spw) {
     tm_ui* ui = spw->page.ui;
     char temp_str_buff[DIGIT_WIN_STR_BUFF_SIZE] = {0};
-    int16_t num_x = 0;
     // 弹窗外框
     tm_canvas_draw_rbox_empty(&(ui->w_all), DIGIT_WIN_X(ui), spw->vars.win_y.pos_cur,
                                DIGIT_WIN_W(ui), DIGIT_WIN_H, tm_ui_radius(ui, DIGIT_WIN_R));
@@ -80,27 +112,28 @@ static void digit_popup_draw(tm_digit_popup* spw) {
     spw->vars.max_ss.canvas.start_x =
         DIGIT_WIN_MMVAL_MID_RX(ui) + DIGIT_WIN_MMVAL_S; // 靠近中间放置
     tm_slide_str_draw(&(spw->vars.max_ss), 0, DIGIT_WIN_NUM_FONT, ui->time);
-    // decimal point
-    num_x = ((ui)->fb.w - spw->vars.num_w_temp) >> 1;
-    if (TM_DECIMALS_0 != spw->dec_num) // 需要显示小数点
-    {
-        int16_t dec_point_x_ofs =
-            num_x + (8 - (int16_t)(spw->dec_num)) * GET_FNOT_W(DIGIT_WIN_NUM_FONT) +
-            (7 - (int16_t)(spw->dec_num)) * DIGIT_WIN_NUM_S; // 减去小数点自身的宽度
-        tm_canvas_draw_char(&(ui->w_all), dec_point_x_ofs,
-                               spw->vars.win_y.pos_cur + DIGIT_WIN_NUM_Y_OFS,
-                               DIGIT_WIN_NUM_FONT, '.');
+    int left = DIGIT_WIN_X(ui) + DIGIT_WIN_FONT_MARGIN;
+    tm_canvas number = {.fb = &ui->fb, .start_x = left,
+                        .start_y = spw->vars.win_y.pos_cur + DIGIT_WIN_NUM_Y_OFS,
+                        .w = DIGIT_WIN_W(ui) - 2 * DIGIT_WIN_FONT_MARGIN,
+                        .h = GET_FNOT_H(DIGIT_WIN_NUM_FONT)};
+    int x = digit_origin(spw) - left;
+    if (spw->min < 0) {
+        tm_canvas_draw_char(&number, x, 0, DIGIT_WIN_NUM_FONT, spw->val < 0 ? '-' : '+');
+        x += digit_pitch();
     }
-    snprintf(temp_str_buff, sizeof(temp_str_buff), "%+08" PRId32, spw->val);
-    // show numDigit
-    for (uint8_t i = 0; i < 8; i++) {
-        tm_canvas_draw_char(&(ui->w_all), num_x,
-                               spw->vars.win_y.pos_cur + DIGIT_WIN_NUM_Y_OFS,
-                               DIGIT_WIN_NUM_FONT, temp_str_buff[i]);
-        if (7 - i == (int16_t)spw->dec_num)
-            num_x += (GET_FNOT_W(DIGIT_WIN_NUM_FONT) << 1); // 加上小数点的宽度
-        else
-            num_x += (GET_FNOT_W(DIGIT_WIN_NUM_FONT) + DIGIT_WIN_NUM_S);
+    uint32_t magnitude = spw->val < 0 ? (uint32_t)(-(int64_t)spw->val) : (uint32_t)spw->val;
+    for (unsigned i = spw->digits; i > 0; --i) {
+        temp_str_buff[i - 1] = '0' + magnitude % 10;
+        magnitude /= 10;
+    }
+    for (unsigned i = 0; i < spw->digits; ++i) {
+        if (spw->dec_num && spw->digits - i == (unsigned)spw->dec_num) {
+            tm_canvas_draw_char(&number, x, 0, DIGIT_WIN_NUM_FONT, '.');
+            x += digit_pitch();
+        }
+        tm_canvas_draw_char(&number, x, 0, DIGIT_WIN_NUM_FONT, temp_str_buff[i]);
+        x += digit_pitch();
     }
 }
 
@@ -149,11 +182,7 @@ void tm_digit_popup_in_init(tm_page_addr page_addr) {
         if (NULL == self->text)
             self->text = TM_POPUP_TEXT_DEFAULT;
     }
-    if (self->dec_num == TM_DECIMALS_0)
-        self->vars.num_w_temp = 8 * GET_FNOT_W(DIGIT_WIN_NUM_FONT) + 7 * (DIGIT_WIN_NUM_S);
-    else
-        self->vars.num_w_temp =
-            9 * GET_FNOT_W(DIGIT_WIN_NUM_FONT) + 6 * (DIGIT_WIN_NUM_S); //.和数字之间不需要边距
+    digit_refresh_layout(self);
     self->editing = false; // 一开始进入默认什么都没有选中
     self->vars.text_ss.slide_mode = ui->params.slide_mode;
     self->vars.min_ss.slide_mode = ui->params.slide_mode;
@@ -242,16 +271,9 @@ bool tm_digit_popup_react(tm_page_addr page_addr) {
 void tm_digit_popup_indicator_ctrl(tm_page_addr page_addr) {
     tm_digit_popup* self = (tm_digit_popup*)page_addr;
     tm_ui* ui = self->page.ui;
-    ui->indicator.w.pos_tgt = GET_FNOT_W(DIGIT_WIN_NUM_FONT) + (DIGIT_WIN_NUM_S);
-    if (self->selected_digit < (int16_t)self->dec_num)
-        ui->indicator.x.pos_tgt = (((ui)->fb.w - self->vars.num_w_temp) >> 1) +
-                                        ui->indicator.w.pos_tgt * (7 - self->selected_digit) +
-                                        GET_FNOT_W(DIGIT_WIN_NUM_FONT) - DIGIT_WIN_NUM_S -
-                                        (DIGIT_WIN_NUM_S >> 1);
-    else
-        ui->indicator.x.pos_tgt = (((ui)->fb.w - self->vars.num_w_temp) >> 1) +
-                                        ui->indicator.w.pos_tgt * (7 - self->selected_digit) -
-                                        (DIGIT_WIN_NUM_S >> 1);
+    ui->indicator.w.pos_tgt = digit_pitch();
+    ui->indicator.x.pos_tgt = digit_origin(self) + digit_character(self) * digit_pitch()
+                              - DIGIT_WIN_NUM_S / 2;
     if (self->editing) {
         ui->indicator.y.pos_tgt = DIGIT_WIN_Y(ui) + DIGIT_WIN_NUM_Y_OFS - (DIGIT_WIN_V_S >> 1);
         ui->indicator.h.pos_tgt =
@@ -277,6 +299,9 @@ void tm_digit_popup_set_min_max_decimals(tm_digit_popup* spw, int32_t min, int32
     spw->min = MIN(min, max);
     spw->max = MAX(min, max);
     spw->dec_num = decnum;
+    spw->val = MAX(spw->min, MIN(spw->val, spw->max));
+    digit_refresh_layout(spw);
+    spw->page.ui->is_motionless = false;
 }
 static const tm_page_methods tm_digit_popup_methods = {
     .in = tm_digit_popup_in,
@@ -298,9 +323,8 @@ void tm_digit_popup_init(
     bool auto_get_bg_opt, // 是否自动获取背景菜单页面中的文本
     bool auto_set_bg_opt, // 是否自动赋值背景菜单页面中的文本
     tm_page_cb cb) {
-    if (DIGIT_WIN_MACRO_ASSERT(ui))
-        TM_LOG_W(
-            "The Auto height gt the height of buff,Or The width of num gt the width of DigitWin");
+    if (DIGIT_WIN_H > ui->fb.h)
+        TM_LOG_W("The digit popup is taller than the framebuffer");
     spw->page.page_type = TM_PAGE_DIGIT_POPUP;
     tm_page_init(spw, ui, cb);
     memset(&spw->vars, 0, sizeof(spw->vars));
@@ -326,7 +350,7 @@ void tm_digit_popup_move_digit(tm_digit_popup* spw, bool right) {
         if (spw->selected_digit > 0)
             spw->selected_digit--;
     } else { // 左移
-        if (spw->selected_digit < 7)
+        if (spw->selected_digit < digit_last_position(spw))
             spw->selected_digit++;
     }
 }
@@ -335,20 +359,16 @@ void tm_digit_popup_toggle_editing(tm_digit_popup* spw) {
 }
 
 bool tm_digit_popup_change_digit(tm_digit_popup* spw, int32_t direction) {
-    bool ret = false;
-    int32_t val_new = spw->val; // 保存上一次的值，防止超出范围
-    int32_t delta_val = direction;
-    if (spw->editing) {         // 选中状态才能增加选中位
-        if (spw->selected_digit != 7) { // 选中的不是符号位
-            for (uint8_t i = 0; i < spw->selected_digit; i++)
-                delta_val *= 10;
-            val_new += delta_val;
-        } else
-            val_new = -val_new; // 选中符号位
-        if (val_new >= spw->min && val_new <= spw->max) {
-            spw->val = val_new;
-            ret = true; // 修改成功
-        }
+    if (!spw->editing) return false;
+    int64_t value = spw->val;
+    if (spw->selected_digit == spw->digits) {
+        value = -value;
+    } else {
+        int64_t step = direction;
+        for (unsigned i = 0; i < spw->selected_digit; ++i) step *= 10;
+        value += step;
     }
-    return ret;
+    if (value < spw->min || value > spw->max) return false;
+    spw->val = (int32_t)value;
+    return true;
 }

@@ -342,6 +342,17 @@ static void test_msg_axes(void) {
     tm_ui_send(&ui, TM_MSG_DOWN);
     d.page.methods->react(&d);
     CHECK(d.val == 1);
+    for (unsigned i = 0; i < 10; ++i) tm_digit_popup_move_digit(&d, false);
+    CHECK(d.digits == 3 && d.selected_digit == 2);
+    tm_digit_popup_set_min_max_decimals(&d, 0, 9, TM_DECIMALS_3);
+    CHECK(d.digits == 4 && d.dec_num == TM_DECIMALS_3);
+    tm_digit_popup_set_min_max_decimals(&d, INT32_MIN, INT32_MAX, TM_DECIMALS_0);
+    for (unsigned i = 0; i < 12; ++i) tm_digit_popup_move_digit(&d, false);
+    CHECK(d.digits == 10 && d.selected_digit == 10);
+    d.val = INT32_MIN;
+    CHECK(!tm_digit_popup_change_digit(&d, 1) && d.val == INT32_MIN);
+    tm_digit_popup_set_min_max_decimals(&d, -50, -10, TM_DECIMALS_0);
+    CHECK(d.val == -50 && d.digits == 2 && d.selected_digit == 1);
 }
 
 /* A slide draws both pages for a few frames, then lands on the new one; going
@@ -573,27 +584,63 @@ static void test_chart(void) {
     CHECK(!ui.is_motionless);
 }
 
+static void test_chart_gap(void) {
+    uint8_t fb[96 * 64 / 8];
+    tm_ui ui;
+    tm_chart_page chart;
+    tm_option values[] = {{.text="", .val=10}, {.text="", .val=INT32_MAX}, {.text="", .val=10}};
+    tm_ui_init(&ui, fb, 96, 64, no_flush, NULL);
+    ui.params.style.animate = false;
+    tm_chart_page_init(&chart, &ui, 3, values, TM_CHART_LINE, NULL);
+    tm_chart_page_set_point_valid(&chart, 1, false);
+    chart.page.methods->in_para_init(&chart);
+    for (int i = 0; i < 100; ++i) tm_ui_proc(&ui, 10);
+    unsigned y = 12;
+    unsigned row = (y / 8) * 96, bit = 1u << (y % 8);
+    CHECK((fb[row+80] & bit) && !(fb[row+48] & bit));
+    values[1].val = 10;
+    tm_chart_page_set_point_valid(&chart, 1, true);
+    tm_ui_proc(&ui, 10);
+    CHECK(fb[row+48] & bit);
+}
+
 /* Waves: switch between them, stop one and scroll back through what it kept. */
 static void test_wave(void) {
     uint8_t fb[128 * 64 / 8];
     tm_ui ui;
     tm_ui_init(&ui, fb, 128, 64, no_flush, NULL);
     static int16_t a[300], b[300];
-    tm_wave_data waves[] = {{.text = "A", .data = a, .depth = 300},
+    uint8_t gaps[(300 + 7) / 8];
+    tm_wave_data waves[] = {{.text = "A", .data = a, .gap_bits = gaps, .depth = 300},
                             {.text = "B", .data = b, .depth = 300, .fixed_min = 0, .fixed_max = 1}};
     tm_wave_page wp;
     tm_wave_page_init(&wp, &ui, 2, waves, NULL);
     CHECK(waves[1].range_min == 0 && waves[1].range_max == 1); // a fixed axis from the start
+    tm_wave_page_set_follow(&wp, 1, false);
+    tm_wave_page_push(&wp, 1, 1);
+    CHECK(waves[1].idx_show_head == waves[1].idx_show_tail);
+    CHECK(tm_wave_page_scroll(&wp, 1, 1) && waves[1].idx_show_tail == waves[1].idx_tail);
     for (int i = 0; i < 200; i++) tm_wave_page_push(&wp, 0, (int16_t)i);
     CHECK(tm_wave_page_move(&wp, 1) && wp.selected == 1);
     CHECK(tm_wave_page_move(&wp, 1) && wp.selected == 0); // wraps
     CHECK(!tm_wave_page_can_scroll(&wp, 0, -1));            // only a stopped wave scrolls
-    tm_wave_page_stop(&wp, 0, true);
-    CHECK(waves[0].stopped && !tm_wave_page_can_scroll(&wp, 0, 1)); // already at the newest
+    tm_wave_page_set_follow(&wp, 0, false);
+    CHECK(!waves[0].following && !tm_wave_page_can_scroll(&wp, 0, 1)); // already at the newest
     CHECK(tm_wave_page_can_scroll(&wp, 0, -1) && tm_wave_page_scroll(&wp, 0, -1));
     CHECK(tm_wave_page_scroll(&wp, 0, 1) && !tm_wave_page_scroll(&wp, 0, 1));
-    tm_wave_page_stop(&wp, 0, false);
-    CHECK(!waves[0].stopped);
+    uint16_t frozen_head = waves[0].idx_show_head, frozen_tail = waves[0].idx_show_tail;
+    CHECK(tm_wave_page_push_gap(&wp, 0));
+    CHECK(waves[0].idx_tail != frozen_tail && waves[0].idx_show_tail == frozen_tail);
+    CHECK(gaps[frozen_tail / 8] & (1u << (frozen_tail % 8)));
+    for (int i = 0; i < 300; ++i) tm_wave_page_push(&wp, 0, INT16_MIN);
+    CHECK(waves[0].idx_show_head != frozen_head && waves[0].idx_show_head == waves[0].idx_head);
+    tm_wave_page_set_follow(&wp, 0, true);
+    CHECK(waves[0].following && waves[0].idx_show_tail == waves[0].idx_tail);
+    CHECK(waves[0].range_min < INT16_MIN && waves[0].range_max > INT16_MIN);
+    tm_wave_page_set_recording(&wp, 0, false);
+    frozen_tail = waves[0].idx_tail;
+    tm_wave_page_push(&wp, 0, 0);
+    CHECK(!tm_wave_page_push_gap(&wp, 0) && waves[0].idx_tail == frozen_tail);
 }
 
 /* A page's draw callback runs after the page draws itself: shown, under a popup, while
@@ -739,6 +786,40 @@ static void test_list_reinit(void) {
     CHECK(n > 0);
 }
 
+static void test_list_viewport(void) {
+    uint8_t fb[128 * 64 / 8];
+    tm_ui ui;
+    tm_list_page list, other;
+    tm_option options[12];
+    for (unsigned i = 0; i < 12; ++i) options[i] = (tm_option){.text = "Row"};
+    tm_ui_init(&ui, fb, 128, 64, NULL, NULL);
+    tm_list_page_init(&list, &ui, 12, options, TM_LIST_NORMAL, NULL);
+    tm_list_page_init(&other, &ui, 0, NULL, TM_LIST_NORMAL, NULL);
+    list.page.methods->in_para_init(&list);
+    CHECK(tm_list_page_visible_range(&list).end == 0);
+
+    for (int i = 0; i < 300 && !ui.is_motionless; ++i) tm_ui_proc(&ui, 10);
+    tm_list_range rows = tm_list_page_visible_range(&list);
+    CHECK(rows.first == 0 && rows.end == 5);  // Bottom row is partly visible.
+    CHECK(tm_list_page_visible_range(&other).end == 0);
+
+    tm_list_page_select(&list, 11);
+    rows = tm_list_page_visible_range(&list);
+    CHECK(rows.first == 0 && rows.end == 5);  // Selection alone did not move pixels.
+    tm_ui_invalidate(&ui);
+    bool intermediate = false;
+    for (int i = 0; i < 300 && !ui.is_motionless; ++i) {
+        tm_ui_proc(&ui, 10);
+        rows = tm_list_page_visible_range(&list);
+        intermediate |= rows.first > 0 && rows.end < 12;
+    }
+    CHECK(intermediate);
+    CHECK(rows.first == 7 && rows.end == 12); // Top row is partly visible.
+
+    tm_jump_to_page(&list, &other);
+    CHECK(tm_list_page_visible_range(&list).end == 0);
+}
+
 /* The grid's boxes are centred on the screen, not left of the scroll bar. */
 static void test_grid_centred(void) {
     const int sizes[][3] = {{128, 64, 3}, {160, 128, 3}, {96, 64, 2}};
@@ -856,9 +937,11 @@ int main(void)
     test_list_popup();
     test_text_input_portrait();
     test_chart();
+    test_chart_gap();
     test_wave();
     test_draw_hook();
     test_list_reinit();
+    test_list_viewport();
     if(failures)
         return 1;
     puts("unit checks pass");

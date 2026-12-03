@@ -22,81 +22,46 @@
 #define WAVE_SHOW_WIDTH(ui) (WAVE_BOX_W(ui) - 2)                         // 波形展示的宽度
 
 //--------WavePage相关方法和函数
-static int16_t _roundToNearestTen(int16_t value) {
-    int16_t abs_val = abs(value);
-    int16_t result;
-    if (abs_val % 10 <= 5)
-        result = (abs_val / 10) * 10;
-    else
-        result = ((abs_val / 10) + 1) * 10;
-    return value < 0 ? -result : result;
+static uint16_t wave_next(const tm_wave_data* wave, uint16_t index) {
+    return (index + 1) % wave->depth;
 }
 
-static bool index_is_in_show_range(uint16_t idx, uint16_t idx_show_head,
-                                       uint16_t idx_show_tail) {
-    if (idx_show_head < idx_show_tail) // 队列没有回绕
-        return (idx >= idx_show_head && idx < idx_show_tail);
-    else if (idx_show_head > idx_show_tail) // 队列回绕
-        return (idx >= idx_show_head || idx < idx_show_tail);
-    else
-        return false; // 队列空的时候，也不在范围内
+static unsigned wave_length(const tm_wave_data* wave, uint16_t start, uint16_t end) {
+    return (end + wave->depth - start) % wave->depth;
 }
 
-static void wave_update_range(tm_wave_data* wd) {
-    if (wd->fixed_min != wd->fixed_max) { // 固定范围：不随数据变化
-        wd->range_min = MIN(wd->fixed_min, wd->fixed_max);
-        wd->range_max = MAX(wd->fixed_min, wd->fixed_max);
+static bool wave_gap(const tm_wave_data* wave, uint16_t index) {
+    return wave->gap_bits && (wave->gap_bits[index / 8] & (1u << (index % 8)));
+}
+
+static int32_t round_to_ten(int32_t value) {
+    int32_t magnitude = value < 0 ? -value : value;
+    int32_t rounded = (magnitude + 4) / 10 * 10;
+    return value < 0 ? -rounded : rounded;
+}
+
+static void wave_update_range(tm_wave_data* wave) {
+    if (wave->fixed_min != wave->fixed_max) {
+        wave->range_min = MIN(wave->fixed_min, wave->fixed_max);
+        wave->range_max = MAX(wave->fixed_min, wave->fixed_max);
         return;
     }
-    bool maxFlag = false; // 最大值改变标志
-    bool minFlag = false; // 最小值改变标志
-    uint16_t idx_show_head = wd->idx_show_head, idx_show_tail = wd->idx_show_tail;
-    if (!index_is_in_show_range(wd->idx_show_max, idx_show_head,
-                                    idx_show_tail)) { // 如果最大值已经移出展示范围
-        int16_t max =
-            -32768; // 从新计算一次最大值(用最小值作为比较初值，省去了第一次判断，还是很巧妙的)
-        for (uint16_t i = idx_show_head; i != idx_show_tail; i++, i %= wd->depth)
-            if (wd->data[i] >= max) {
-                max = wd->data[i];
-                wd->idx_show_max = i;
-            }
-        maxFlag = true;
+    int32_t low = INT32_MAX, high = INT32_MIN;
+    for (uint16_t i = wave->idx_show_head; i != wave->idx_show_tail; i = wave_next(wave, i)) {
+        if (wave_gap(wave, i)) continue;
+        low = MIN(low, wave->data[i]);
+        high = MAX(high, wave->data[i]);
     }
-    if (!index_is_in_show_range(wd->idx_show_min, idx_show_head,
-                                    idx_show_tail)) { // 如果最小值已经移出展示范围
-        int16_t min = 32767;                          // 从新计算一次最小值
-        for (uint16_t i = idx_show_head; i != idx_show_tail; i++, i %= wd->depth)
-            if (wd->data[i] <= min) {
-                min = wd->data[i];
-                wd->idx_show_min = i;
-            }
-        minFlag = true;
-    }
-    // 这个函数只能用于更新左右移动一步的情况，因为下面只有判断队列两边进入的一个值
-    if (wd->data[idx_show_head] >=
-        wd->data[wd->idx_show_max]) {     // 新加入的数据大于最大值，更新最大值
-        wd->idx_show_max = idx_show_head; // 新加入的数据大于最大值，更新最大值
-        maxFlag = true;
-    }
-    if (wd->data[idx_show_head] <=
-        wd->data[wd->idx_show_min]) { // 新加入的数据小于最大值，更新最大值
-        wd->idx_show_min = idx_show_head;
-        minFlag = true;
-    }
-    if (wd->data[(idx_show_tail + wd->depth - 1) % wd->depth] >=
-        wd->data[wd->idx_show_max]) { // 新加入的数据大于最大值，更新最大值
-        wd->idx_show_max = (idx_show_tail + wd->depth - 1) % wd->depth;
-        maxFlag = true;
-    }
-    if (wd->data[(idx_show_tail + wd->depth - 1) % wd->depth] <=
-        wd->data[wd->idx_show_min]) { // 新加入的数据小于最大值，更新最大值
-        wd->idx_show_min = (idx_show_tail + wd->depth - 1) % wd->depth;
-        minFlag = true;
-    }
-    if (maxFlag) // 最大值改变
-        wd->range_max = _roundToNearestTen(wd->data[wd->idx_show_max] + 10);
-    if (minFlag) // 最小值改变
-        wd->range_min = _roundToNearestTen(wd->data[wd->idx_show_min] - 10);
+    if (low > high) low = high = 0;
+    wave->range_min = round_to_ten(low - 10);
+    wave->range_max = round_to_ten(high + 10);
+}
+
+static void wave_follow_latest(tm_wave_page* page, tm_wave_data* wave) {
+    unsigned width = MAX(WAVE_SHOW_WIDTH(page->page.ui), 0);
+    unsigned count = MIN(width, wave_length(wave, wave->idx_head, wave->idx_tail));
+    wave->idx_show_tail = wave->idx_tail;
+    wave->idx_show_head = (wave->idx_tail + wave->depth - count) % wave->depth;
 }
 
 static void wave_anim_reset(tm_wave_page* self) { // 这个函数抽象出来仅仅是因为用得多
@@ -148,11 +113,16 @@ void tm_wave_page_show(tm_page_addr page_addr) {
     tm_ui* ui = self->page.ui;
     char val_text[16], max_text[16], mid_text[16], min_text[16]; // 只在本次绘制中使用
     uint16_t wave_x = 0;  // 波形点的x坐标,从1开始，因为0是边框
-    int16_t data_val = 0; // 波形点的数据
+    int32_t data_val = 0;
+    bool previous = false; // 波形点的数据
     tm_wave_data* wd = &(self->waves[self->selected]);
     // 绘制波形(绘制选中波形数据)
     for (uint16_t j = wd->idx_show_head; j != wd->idx_show_tail; j++, j %= wd->depth) {
         wave_x++; // 取点和像素计算
+        if (wave_gap(wd, j)) {
+            previous = false;
+            continue;
+        }
         data_val = wd->data[j];
         // 这儿有必要做这个限制嘛？？？？因为每次更新进去，我们不应该保证wp保存的最大最小值是所有波形的最大最小值
         data_val = data_val < wd->range_min ? wd->range_min : data_val; // 限制波形数据范围
@@ -161,7 +131,7 @@ void tm_wave_page_show(tm_page_addr page_addr) {
         self->vars.cur_y =
             WAVE_BOX_H(ui) + WAVE_BOX_U_S - 2 -
             (data_val - wd->range_min) * (WAVE_BOX_H(ui) - 3) / (wd->range_max - wd->range_min);
-        if (j == wd->idx_show_head)
+        if (!previous)
             self->vars.last_y = self->vars.cur_y;
         // 绘制波形
         switch (wd->type) {
@@ -190,7 +160,9 @@ void tm_wave_page_show(tm_page_addr page_addr) {
             }
             break;
         case TM_WAVE_STEP: // 阶梯：变化时整段竖线连到新电平，不变时画水平线
-            if (self->vars.cur_y != self->vars.last_y)
+            if (!previous)
+                tm_canvas_draw_point(&ui->w_all, WAVE_BOX_L_S + wave_x, self->vars.cur_y);
+            else if (self->vars.cur_y != self->vars.last_y)
                 tm_canvas_draw_line_v(&(ui->w_all), WAVE_BOX_L_S + wave_x,
                                       MIN(self->vars.last_y, self->vars.cur_y),
                                       MAX(self->vars.last_y, self->vars.cur_y));
@@ -205,9 +177,10 @@ void tm_wave_page_show(tm_page_addr page_addr) {
             break;
         }
         self->vars.last_y = self->vars.cur_y;
+        previous = true;
     }
     // 绘制start/stop标志
-    if (false == wd->stopped)
+    if (wd->following)
         tm_canvas_draw_rbox(&(ui->w_all), 1, WAVE_BOX_U_S + WAVE_BOX_H(ui) + WAVE_BOX_D_S,
                               WAVE_STOP_SIG_HW, WAVE_STOP_SIG_HW,
                               UINT_DIVISION_CELL(WAVE_STOP_SIG_HW, 3));
@@ -226,9 +199,12 @@ void tm_wave_page_show(tm_page_addr page_addr) {
     self->vars.title_ss.str = wd->text;
     tm_slide_str_draw(&(self->vars.title_ss), 0, WAVE_FONT, ui->time);
     // 绘制下面的cur值
-    self->vars.val_ss.str =
-        tm_format_general(val_text, sizeof(val_text),
-                          wd->data[(wd->idx_show_tail + wd->depth - 1) % wd->depth], wd->decimals);
+    self->vars.val_ss.str = "--";
+    if (wd->idx_show_head != wd->idx_show_tail) {
+        uint16_t last = (wd->idx_show_tail + wd->depth - 1) % wd->depth;
+        if (!wave_gap(wd, last))
+            self->vars.val_ss.str = tm_format_general(val_text, sizeof(val_text), wd->data[last], wd->decimals);
+    }
     self->vars.val_ss.canvas.w =
         (ui)->fb.w - WAVE_TEXT_L_S - WAVE_TEXT_R_S - WAVE_TEXT_W - WAVE_STOP_SIG_HW - 2;
     self->vars.val_ss.canvas.h = GET_FNOT_H(WAVE_FONT);
@@ -278,7 +254,7 @@ void tm_wave_page_show(tm_page_addr page_addr) {
         !(self->vars.max_val_ss.slide_enable) &&
         !(self->vars.mid_val_ss.slide_enable) &&
         !(self->vars.min_val_ss.slide_enable) &&
-        wd->stopped; // 记录这个页面中所有slide动画的结果&&(同时页面必须是停止状态，不然还是通过slide_is_finish这个标志位控制is_motion_less这个标志位)
+        !wd->following; // 记录这个页面中所有slide动画的结果&&(同时页面必须是停止状态，不然还是通过slide_is_finish这个标志位控制is_motion_less这个标志位)
 }
 bool tm_wave_page_react(tm_page_addr page_addr) {
     tm_wave_page* self = (tm_wave_page*)page_addr;
@@ -291,7 +267,7 @@ bool tm_wave_page_react(tm_page_addr page_addr) {
         case TM_MSG_PREV:
         case TM_MSG_DOWN: // 横向：左右为主；上下没有方向含义，上向前(向右)，下向后
         case TM_MSG_LEFT:
-            if (false == wd->stopped) // 运动状态下,上左切换波形
+            if (wd->following) // 运动状态下,上左切换波形
                 tm_wave_page_move(self, -1);
             else // 停止状态下移动波形查看
                 tm_wave_page_scroll(self, self->selected, -1);
@@ -299,13 +275,13 @@ bool tm_wave_page_react(tm_page_addr page_addr) {
         case TM_MSG_NEXT:
         case TM_MSG_UP:
         case TM_MSG_RIGHT:
-            if (false == wd->stopped)
+            if (wd->following)
                 tm_wave_page_move(self, 1);
             else
                 tm_wave_page_scroll(self, self->selected, 1);
             break;
         case TM_MSG_CLICK:
-            tm_wave_page_stop(self, self->selected, !wd->stopped);
+            tm_wave_page_set_follow(self, self->selected, !wd->following);
             break;
         case TM_MSG_RETURN:
             tm_page_return(page_addr);
@@ -376,69 +352,68 @@ void tm_wave_page_init(tm_wave_page* wp,
         wp->waves[i].idx_tail = 0;
         wp->waves[i].idx_show_head = 0;
         wp->waves[i].idx_show_tail = 0;
-        wp->waves[i].idx_show_max = 0;
-        wp->waves[i].idx_show_min = 0;
-        wp->waves[i].range_max = -32768;
-        wp->waves[i].range_min = 32767;
-        wp->waves[i].stopped = false; // 默认是运动的
-        if (wp->waves[i].fixed_min != wp->waves[i].fixed_max)
-            wave_update_range(&wp->waves[i]); // 固定范围一开始就生效
+        wp->waves[i].following = true;
+        wp->waves[i].recording = true;
+        if (wp->waves[i].gap_bits)
+            memset(wp->waves[i].gap_bits, 0, (wp->waves[i].depth + 7u) / 8u);
+        wave_update_range(&wp->waves[i]);
     }
 }
 
 // wave页面给使用者的接口函数
-void tm_wave_page_push(tm_wave_page* wp, uint8_t wave_num, int16_t new_data) {
-    tm_ui* ui = wp->page.ui; // 更新波形数据
-    if (wave_num >= wp->wave_count) {
-        TM_LOG_E("Valid wave_num, it is too large");
-        return;
+static bool wave_push(tm_wave_page* page, uint8_t index, int16_t value, bool gap) {
+    if (index >= page->wave_count) return false;
+    tm_wave_data* wave = &page->waves[index];
+    if (!wave->recording || wave->depth < 2 || (gap && !wave->gap_bits)) return false;
+
+    uint16_t tail = wave->idx_tail;
+    if (wave->gap_bits) {
+        uint8_t bit = 1u << (tail % 8);
+        if (gap) wave->gap_bits[tail / 8] |= bit;
+        else wave->gap_bits[tail / 8] &= (uint8_t)~bit;
     }
-    tm_wave_data* wave_data = &(wp->waves[wave_num]);
-    if (false == wave_data->stopped) // 波形运动时才能更新数据
-    {
-        if ((tm_page*)wp == tm_ui_current_page(ui) &&
-            wave_num == wp->selected) // 往页面选中项页面存波形数据才有必要刷新屏幕
-            ui->is_motionless = false; // 当有波形数据进入时，启用刷新(如果使用软件刷新的话)
-        wave_data->data[wave_data->idx_tail] =
-            new_data; // 放入新数据(先赋值再移动index,有利于其他从head到tail的数据循环，tail指向数据保持空)
-        wave_data->idx_tail++;
-        wave_data->idx_tail %= (wave_data->depth);            // 尾指针后移
-        wave_data->idx_show_tail = wave_data->idx_tail; // 更新显示范围
-        if (((wave_data->idx_show_tail + wave_data->depth - wave_data->idx_show_head) % wave_data->depth) >
-            WAVE_SHOW_WIDTH(ui)) { // 如果显示范围扩大了
-            wave_data->idx_show_head++;
-            wave_data->idx_show_head %= (wave_data->depth); // 整体后移
+    wave->data[tail] = value;
+    wave->idx_tail = wave_next(wave, tail);
+    bool view_changed = wave->following;
+    if (wave->idx_tail == wave->idx_head) {
+        if (!wave->following && wave->idx_show_head == wave->idx_head) {
+            wave->idx_show_head = wave_next(wave, wave->idx_show_head);
+            wave->idx_show_tail = wave_next(wave, wave->idx_show_tail);
+            view_changed = true;
         }
-        if (wave_data->idx_tail ==
-            wave_data->idx_head) { // 队列满了,直接覆盖(注意尾指针已经后移过了)
-            wave_data->idx_head++;
-            wave_data->idx_head %= (wave_data->depth);
-        }
-        wave_update_range(wave_data); // 更新数据范围
+        wave->idx_head = wave_next(wave, wave->idx_head);
     }
+    if (wave->following) wave_follow_latest(page, wave);
+    if (view_changed) {
+        wave_update_range(wave);
+        if (index == page->selected) page->page.ui->is_motionless = false;
+    }
+    return true;
 }
 
-void tm_wave_page_stop(tm_wave_page* wp, uint8_t wave_num, bool stop) {
-    if (wave_num >= wp->wave_count) {
-        TM_LOG_E("Valid wave_num, it is too large");
-        return;
-    }
-    tm_wave_data* wd = &(wp->waves[wave_num]);
-    wd->stopped = stop;
-    if (false == wd->stopped) { // 从true->false,停止后从新开始，需要把展示指针移到最新的数据处
-        int32_t delta = wd->idx_tail - wd->idx_show_tail;
-        if (delta < 0) {
-            delta += wd->depth;
-        }
-        wd->idx_show_head += delta; // show tail移动多少，head移动多少
-        wd->idx_show_head %= wd->depth;
-        wd->idx_show_tail = wd->idx_tail;
-        wd->idx_show_max = wd->idx_show_tail;
-        wd->idx_show_min =
-            wd->idx_show_tail; // 把min和max的指针强制置到show的范围外(因为上面向右移动了不止一个点)
-        wave_update_range(wd); // 这样调用这个函数可以强制对所有数据进行一次轮询最大最小值
-    }
+void tm_wave_page_push(tm_wave_page* page, uint8_t index, int16_t value) {
+    wave_push(page, index, value, false);
 }
+
+bool tm_wave_page_push_gap(tm_wave_page* page, uint8_t index) {
+    return wave_push(page, index, 0, true);
+}
+
+void tm_wave_page_set_follow(tm_wave_page* page, uint8_t index, bool follow) {
+    if (index >= page->wave_count) return;
+    tm_wave_data* wave = &page->waves[index];
+    wave->following = follow;
+    if (follow && wave->depth >= 2) {
+        wave_follow_latest(page, wave);
+        wave_update_range(wave);
+    }
+    page->page.ui->is_motionless = false;
+}
+
+void tm_wave_page_set_recording(tm_wave_page* page, uint8_t index, bool recording) {
+    if (index < page->wave_count) page->waves[index].recording = recording;
+}
+
 bool tm_wave_page_move(tm_wave_page* wp, int16_t delta) {
     if (wp->wave_count < 2 || delta == 0)
         return false;
@@ -460,7 +435,7 @@ bool tm_wave_page_can_scroll(tm_wave_page* wp, uint8_t wave_num, int8_t dir) {
         return false;
     }
     const tm_wave_data* wd = &(wp->waves[wave_num]);
-    if (!wd->stopped || dir == 0) // 只有波形停止的时候才能翻看
+    if (wd->following || dir == 0) // 只有波形停止的时候才能翻看
         return false;
     return dir < 0 ? wd->idx_show_head != wd->idx_head : wd->idx_show_tail != wd->idx_tail;
 }
@@ -470,8 +445,12 @@ bool tm_wave_page_scroll(tm_wave_page* wp, uint8_t wave_num, int8_t dir) {
         return false;
     tm_wave_data* wd = &(wp->waves[wave_num]);
     const uint16_t step = dir < 0 ? wd->depth - 1 : 1; // 往前(更早)或往后(更新)移一个采样
-    wd->idx_show_head = (wd->idx_show_head + step) % wd->depth;
-    wd->idx_show_tail = (wd->idx_show_tail + step) % wd->depth;
+    bool empty = wd->idx_show_head == wd->idx_show_tail;
+    if (!empty || dir < 0)
+        wd->idx_show_head = (wd->idx_show_head + step) % wd->depth;
+    if (!empty || dir > 0)
+        wd->idx_show_tail = (wd->idx_show_tail + step) % wd->depth;
     wave_update_range(wd);
+    wp->page.ui->is_motionless = false;
     return true;
 }
